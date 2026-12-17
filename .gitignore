@@ -1,0 +1,29 @@
+# Local credentials, device state and captures
+.env
+.env.*
+*.dpapi
+*.pem
+*.key
+*.log
+*.dmp
+bridge/local/
+bridge/runtime.json
+bridge/logs/
+# Build products and IDE files
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.dll
+*.bin
+*.elf
+*.map
+*.zip
+**/build/
+**/__pycache__/
+*.pyc
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

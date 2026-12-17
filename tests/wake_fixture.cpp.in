@@ -1,0 +1,295 @@
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <vector>
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define RTC_NOINIT_ATTR
+enum DeviceState { kDeviceStateIdle, kDeviceStateConnecting, kDeviceStateListening,
+                   kDeviceStateSpeaking, kDeviceStateWifiConfiguring, kDeviceStateFatalError,
+                   kDeviceStateNotifying, kDeviceStateActivating, kDeviceStateAudioTesting };
+enum AbortReason { kAbortReasonNone };
+enum ListeningMode { Auto };
+enum class PowerSaveLevel { PERFORMANCE };
+int64_t ticks;
+int64_t esp_timer_get_time() { return ticks; }
+using nvs_handle_t=int;
+using esp_err_t=int;
+constexpr int NVS_READONLY=0, NVS_READWRITE=1, ESP_OK=0;
+constexpr int GPIO_NUM_8=8, LED_MODEL_WS2812=1, LED_STRIP_COLOR_COMPONENT_FMT_GRB=2;
+struct led_strip_config_t {
+    int strip_gpio_num, max_leds, led_model, color_component_format;
+};
+struct led_strip_rmt_config_t { uint32_t resolution_hz; };
+using led_strip_handle_t=int*;
+constexpr uint32_t OFF=0, RED=0x200000, GREEN=0x002000, BLUE=0x000020;
+uint32_t sent=OFF, staged=OFF;
+int commits=0, refresh_failures=0, handle_id=1;
+uint8_t saved_color=0;
+int led_strip_new_rmt_device(const led_strip_config_t* cfg, const led_strip_rmt_config_t* rmt,
+                             led_strip_handle_t* out) {
+    assert(cfg->strip_gpio_num==8 && cfg->max_leds==1);
+    assert(cfg->led_model==LED_MODEL_WS2812 && cfg->color_component_format==LED_STRIP_COLOR_COMPONENT_FMT_GRB);
+    assert(rmt->resolution_hz==10000000);
+    *out=&handle_id;
+    return ESP_OK;
+}
+int led_strip_set_pixel(led_strip_handle_t h,int index,uint32_t red,uint32_t green,uint32_t blue) {
+    assert(h==&handle_id && index==0);
+    staged=(red<<16)|(green<<8)|blue;
+    assert(staged==OFF || staged==RED || staged==GREEN || staged==BLUE);
+    return ESP_OK;
+}
+int led_strip_refresh(led_strip_handle_t h) {
+    assert(h==&handle_id);
+    if(refresh_failures>0){--refresh_failures; return -1;}
+    sent=staged;
+    return ESP_OK;
+}
+int nvs_open(const char*,int,nvs_handle_t* handle){*handle=1;return ESP_OK;}
+int nvs_get_u8(int,const char*,uint8_t* value){*value=saved_color;return ESP_OK;}
+int nvs_set_u8(int,const char*,uint8_t value){saved_color=value;return ESP_OK;}
+int nvs_commit(int){++commits;return ESP_OK;}
+void nvs_close(int){}
+@@LIGHT@@
+bool motor, music;
+bool MotorSuppressesVibration() { return motor; }
+void StopMusicStream(const char*) { music=false; }
+struct Board {
+    static Board& GetInstance() { static Board board; return board; }
+    void SetPowerSaveLevel(PowerSaveLevel) {}
+};
+struct Channel {
+    bool open = false, fail = false;
+    int64_t latency = 0;
+    bool IsAudioChannelOpened() { return open; }
+    bool OpenAudioChannel() { ticks += latency; return open = !fail; }
+    void CloseAudioChannel() { open = false; }
+    void SendStopListening() {}
+} channel;
+struct PrechinDisplay {
+    bool confused = false, happy = false;
+    void SetMusicActive(bool) {}
+    void SetVibrationFace(bool value) { confused = value; }
+    void SetEmotion(const char* e) { happy = std::strcmp(e,"happy") == 0; }
+};
+struct Application {
+    static Application& GetInstance() { static Application a; return a; }
+    bool startup_completed_ = false, processor = true;
+    bool play_popup_on_listening_=false, pending_listening_start_=false;
+    int aborted=0, discarded=0;
+    Application& audio_service_=*this;
+    std::function<bool()> priority_wake_pending_, block_previous_reply_;
+    void SetWakeGuards(std::function<bool()> p,std::function<bool()> b) {
+        priority_wake_pending_=p; block_previous_reply_=b;
+    }
+    bool PriorityWakePending() { return priority_wake_pending_ && priority_wake_pending_(); }
+    void StopNotification() {}
+    void EnableAudioTesting(bool) {}
+    void InvalidatePendingSpeech() {}
+    void ResetDecoder() {}
+    void EnableVoiceProcessing(bool v) { processor=v; }
+    void DiscardPendingInput() { ++discarded; }
+    void AbortSpeaking(AbortReason) { ++aborted; }
+    bool PreparePriorityWake();
+    void HandleToggleChatEvent();
+    void HandleStopListeningEvent();
+    Channel* protocol_ = &channel;
+    DeviceState test_state = kDeviceStateIdle;
+    std::function<void(DeviceState,DeviceState)> listener;
+    std::function<void()> queued;
+    void Schedule(std::function<void()> f) { queued=std::move(f); }
+    void Drain() { auto f=std::move(queued); if(f) f(); }
+    void AddStateChangeListener(decltype(listener) f) { listener=std::move(f); }
+    bool SetDeviceState(DeviceState next) {
+        if (next==test_state) return true;
+        auto old=test_state; test_state=next; listener(old,next); return true;
+    }
+    DeviceState GetDeviceState() const { return test_state; }
+    Application& GetAudioService() { return *this; }
+    bool IsAudioProcessorRunning() const { return processor; }
+    bool IsPlaybackIdle() const { return true; }
+    ListeningMode GetDefaultListeningMode() const { return Auto; }
+    void SetListeningMode(ListeningMode) { SetDeviceState(kDeviceStateListening); }
+    void RequestCloseListeningChannel(std::function<bool()> valid, bool) {
+        Schedule([this,valid]() { if(valid() && test_state==kDeviceStateListening) SetDeviceState(kDeviceStateIdle); });
+    }
+    bool TryStartConversation(int64_t deadline_us);
+    void ContinueOpenAudioChannel(ListeningMode mode, int64_t deadline_us);
+};
+@@METHODS@@
+const char request_pcm_start[]={1,0}, breath_pcm_start[]={2,0}, rfid_pcm_start[]={3,0};
+const char farewell_pcm_start[]={4,0};
+const char *farewell_pcm_end=farewell_pcm_start+2;
+const char *request_pcm_end=request_pcm_start+2,*breath_pcm_end=breath_pcm_start+2,*rfid_pcm_end=rfid_pcm_start+2;
+@@WAKE@@
+int main(){
+    auto& app=Application::GetInstance();
+    PrechinDisplay display;
+    conversation_light::Initialize();
+    InitializeVibrationReaction(&display);
+    conversation_light::StartTest();
+    assert(conversation_light::UpdateTest() && sent==RED);
+    ticks+=2000000; assert(conversation_light::UpdateTest() && sent==OFF);
+    ticks+=500000; assert(conversation_light::UpdateTest() && sent==GREEN);
+    ticks+=2000000; assert(conversation_light::UpdateTest() && sent==OFF);
+    ticks+=500000; assert(conversation_light::UpdateTest() && sent==BLUE);
+    ticks+=2500000; assert(!conversation_light::UpdateTest() && sent==OFF);
+    conversation_light::StartTest();
+    refresh_failures=1;
+    assert(!conversation_light::UpdateTest() && sent==OFF);
+    puts("PASS: WS2812B GRB, GPIO8, red green blue timing, off gaps, failed transmission recovery");
+    assert(sent==OFF && commits==0);
+    RequestVibrationReaction();
+    assert(!pending && !display.confused);
+    app.startup_completed_=true;
+    app.protocol_=nullptr;
+    RequestRfidReaction();
+    assert(!pending && !RfidGreetingPending());
+    app.protocol_=&channel;
+    motor=true;
+    assert(!VibrationWakeEligible() && RfidWakeEligible());
+    motor=false;
+    music=true;
+    assert(VibrationWakeEligible() && RfidWakeEligible());
+    music=false;
+    channel.fail=true;
+    RequestBreathReaction();
+    assert(pending && display.confused);
+    app.Drain();
+    assert(!pending && !display.confused && app.test_state==kDeviceStateIdle);
+    channel.fail=false;
+    channel.latency=kWakeBudgetUs;
+    RequestRfidReaction();
+    app.Drain();
+    assert(!pending && !channel.open && app.test_state==kDeviceStateIdle);
+    assert(sent==OFF && commits==0);
+    app.SetDeviceState(kDeviceStateListening);
+    assert(sent==BLUE);
+    app.SetDeviceState(kDeviceStateSpeaking);
+    assert(sent==BLUE);
+    app.SetDeviceState(kDeviceStateIdle);
+    assert(sent==OFF);
+    channel.latency=0;
+    for (int i=1; i<=3; ++i) {
+        if (i==1) RequestVibrationReaction();
+        if (i==2) RequestBreathReaction();
+        if (i==3) RequestRfidReaction();
+        app.Drain();
+        assert(pending && app.test_state==kDeviceStateListening);
+        assert(sent==(i==3?GREEN:RED));
+        assert(conversation_light::IsVip()==(i==3));
+        assert(RfidGreetingPending()==(i==3));
+        if (i==3) RequestRfidReaction();
+        else RequestBreathReaction();
+        app.processor=false;
+        std::vector<int16_t> data(160,99);
+        ApplyVibrationInput(data);
+        assert(data[0]==0 && input_position==0);
+        app.processor=true;
+        data.resize(kLeadSamples+1+kTailSamples);
+        ApplyVibrationInput(data);
+        assert(pending && !injecting && data.front()==0 && data[kLeadSamples]==i && data.back()==0);
+        data.front()=99;
+        ApplyVibrationInput(data);
+        assert(data.front()==0 && !app.block_previous_reply_());
+        assert(sent==(i==3?GREEN:RED));
+        app.SetDeviceState(kDeviceStateSpeaking);
+        data.front()=99;
+        ApplyVibrationInput(data);
+        assert(!pending && data.front()==99);
+        assert(sent==(i==3?GREEN:RED));
+        app.SetDeviceState(kDeviceStateListening);
+        assert(sent==(i==3?GREEN:BLUE));
+        app.SetDeviceState(kDeviceStateIdle);
+        assert(sent==OFF);
+    }
+    assert(commits==1 && saved_color==1);
+    conversation_light::vip=false;
+    conversation_light::Initialize();
+    app.SetDeviceState(kDeviceStateListening);
+    assert(sent==GREEN);
+    app.SetDeviceState(kDeviceStateIdle);
+    RequestBreathReaction();
+    assert(sent==RED);
+    app.SetDeviceState(kDeviceStateSpeaking);
+    assert(sent==RED);
+    app.SetDeviceState(kDeviceStateListening);
+    assert(sent==GREEN && commits==1);
+    app.SetDeviceState(kDeviceStateIdle);
+    conversation_light::StartTest();
+    assert(conversation_light::UpdateTest() && sent==RED);
+    RequestRfidReaction();
+    assert(!conversation_light::UpdateTest() && sent==BLUE);
+    assert(commits==2 && saved_color==0);
+    assert(!conversation_light::IsVip() && RfidGreetingPending());
+    std::vector<int16_t> goodbye(kLeadSamples+1+kTailSamples,99);
+    ApplyVibrationInput(goodbye);
+    assert(goodbye[kLeadSamples]==4 && pending && !injecting);
+    puts("PASS: blue to green welcomes owner, green to blue sends farewell PCM");
+    app.SetDeviceState(kDeviceStateSpeaking);
+    app.SetDeviceState(kDeviceStateIdle);
+    app.SetDeviceState(kDeviceStateListening);
+    assert(sent==BLUE);
+    app.SetDeviceState(kDeviceStateIdle);
+    assert(sent==OFF && commits==2);
+    puts("PASS: idle off, normal blue, red override, first reply, RFID toggles, persistence, test preemption");
+    RequestVibrationReaction();
+    ticks+=kWakeBudgetUs;
+    assert(!VibrationWakeEligible() && !pending);
+    app.Drain();
+    assert(app.test_state==kDeviceStateIdle && !display.confused);
+    RequestBreathReaction();
+    app.SetDeviceState(kDeviceStateSpeaking);
+    assert(!pending && !injecting);
+    puts("PASS: unready, busy, connect failure/timeout, four PCM paths, cancellation, mic recovery");
+    app.SetDeviceState(kDeviceStateIdle);
+    assert(!conversation_light::IsVip() && commits==2);
+    app.SetDeviceState(kDeviceStateSpeaking);
+    app.HandleToggleChatEvent();
+    assert(app.test_state==kDeviceStateListening && app.aborted==1);
+    RequestVibrationReaction();
+    assert(app.test_state==kDeviceStateListening && pending && current==&vibration && sent==RED);
+    assert(app.aborted==2 && app.discarded==1 && app.block_previous_reply_());
+    app.HandleToggleChatEvent();
+    app.HandleStopListeningEvent();
+    RequestBreathReaction();
+    assert(current==&vibration && pending && channel.open && app.test_state==kDeviceStateListening);
+    RequestRfidReaction();
+    assert(sent==GREEN && current==&arrival && pending && conversation_light::IsVip());
+    assert(app.aborted==3 && app.discarded==2 && input_position==0);
+    RequestBreathReaction();
+    RequestVibrationReaction();
+    RequestRfidReaction();
+    app.HandleToggleChatEvent();
+    assert(current==&arrival && channel.open && pending && sent==GREEN && commits==3);
+    app.SetDeviceState(kDeviceStateSpeaking);
+    RequestBreathReaction();
+    assert(sent==RED && app.aborted==4 && current==&breath && pending);
+    app.SetDeviceState(kDeviceStateIdle);
+    music=true;
+    channel.open=false;
+    channel.fail=true;
+    RequestRfidReaction();
+    assert(!music && !conversation_light::IsVip() && saved_color==0 && current==&farewell);
+    app.Drain();
+    assert(app.test_state==kDeviceStateIdle && !pending && !conversation_light::IsVip());
+    channel.fail=false;
+    music=true;
+    RequestVibrationReaction();
+    assert(pending && !music && app.test_state==kDeviceStateConnecting);
+    RequestRfidReaction();
+    assert(current==&arrival && !conversation_light::IsVip());
+    app.Drain();
+    assert(current==&arrival && sent==GREEN && commits==5);
+    app.SetDeviceState(kDeviceStateSpeaking);
+    RequestRfidReaction();
+    assert(sent==BLUE && pending && current==&farewell && saved_color==0);
+    puts("PASS: strict wake priority, same-tier exclusion, connecting takeover, failed farewell stays locked");
+}

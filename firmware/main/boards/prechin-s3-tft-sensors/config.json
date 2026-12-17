@@ -1,0 +1,14 @@
+{
+    "type": "prechin-s3-tft-sensors",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "prechin-s3-tft-sensors",
+            "sdkconfig_append": [
+                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
+                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=n",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y"
+            ]
+        }
+    ]
+}

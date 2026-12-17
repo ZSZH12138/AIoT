@@ -1,0 +1,129 @@
+# Recreate the checked-in LVGL glyph data on Windows after editing kEmotionFaces.
+# This is an offline authoring tool. ESP-IDF builds do not need WPF or font files.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationCore
+$board = Join-Path $PSScriptRoot '../main/boards/prechin-common'
+$fonts = Join-Path $PSScriptRoot '../managed_components/lvgl__lvgl/scripts/built_in_font'
+$faces = foreach ($line in Get-Content -LiteralPath "$board/kaomoji.h" -Encoding UTF8) {
+    if ($line -match '^\s*\{"[a-z]+", "([^"]+)"\},') { $Matches[1] }
+}
+if (!$faces) { throw 'No kaomoji found' }
+$codes = ($faces -join '').ToCharArray() | ForEach-Object { [int]$_ } | Sort-Object -Unique
+$families = foreach ($name in 'DejaVuSans.ttf','SourceHanSansSC-Normal.otf') {
+    $path = (Resolve-Path -LiteralPath "$fonts/$name").Path
+    [Windows.Media.GlyphTypeface]::new([uri]$path)
+}
+
+function Get-FaceOutline([int]$Code, [double]$Size) {
+    # Draw the two Thai marks not present in the bundled Latin and CJK fonts.
+    if ($Code -eq 0x0E07 -or $Code -eq 0x0E51) {
+        $path = if ($Code -eq 0x0E07) {
+            'M 2,-12 L 9,0 Q 16,-7 15,-14 C 14,-21 6,-18 9,-13 Q 11,-10 15,-14'
+        } else {
+            'M 18,0 C 27,-9 20,-19 11,-17 C 0,-15 0,-1 9,-1 C 17,-1 17,-12 11,-11 Q 8,-10 9,-7'
+        }
+        $pen = [Windows.Media.Pen]::new([Windows.Media.Brushes]::White, 2.4)
+        $pen.StartLineCap = $pen.EndLineCap = [Windows.Media.PenLineCap]::Round
+        $outline = [Windows.Media.Geometry]::Parse($path).GetWidenedPathGeometry($pen)
+        $outline.Transform = [Windows.Media.ScaleTransform]::new($Size/32, $Size/32)
+        return $outline
+    }
+    foreach ($family in $families) {
+        if ($family.CharacterToGlyphMap.ContainsKey($Code)) {
+            $glyph = $family.CharacterToGlyphMap[$Code]
+            if ($glyph) { return $family.GetGlyphOutline($glyph, $Size, $Size) }
+        }
+    }
+    throw ('No outline for U+{0:X4}' -f $Code)
+}
+
+# Trim excess side bearings (especially fullwidth punctuation). Leave room on
+# both sides of the longest expression on the 240-pixel screen.
+$size = 34
+do {
+    $glyphs = @{}
+    foreach ($code in ($codes | Sort-Object { if ($_ -eq 0x2022) { -1 } else { $_ } })) {
+        if ($code -eq 32) {
+            $glyphs[$code] = @{Advance=6; Width=0; Height=0; X=0; Y=0}
+            continue
+        }
+        $outline = Get-FaceOutline $code $size
+        $box = $outline.Bounds
+        $width = [int]([Math]::Ceiling($box.Width/2)*2)
+        $height = [int][Math]::Ceiling($box.Height)
+        $advance = $width + 3
+        $x = 1
+        $y = [int][Math]::Round(-$box.Bottom)
+        if ($code -eq 0xFE35) { $y = -1 } # sad mouth below the eyes
+        if ($code -eq 0xFE4F) { $y = 0 }
+        if ($code -eq 0x300 -or $code -eq 0x301) {
+            # LVGL has no mark positioning. Anchor each accent over the preceding bullet.
+            $advance = 0
+            $x = -[int][Math]::Ceiling(($glyphs[0x2022].Advance + $width)/2)
+            $y = $glyphs[0x2022].Y + $glyphs[0x2022].Height + 2
+        }
+        $glyphs[$code] = @{Outline=$outline; Advance=$advance; Width=$width; Height=$height; X=$x; Y=$y}
+    }
+    $longest = 0
+    foreach ($face in $faces) {
+        $length = 0
+        foreach ($ch in $face.ToCharArray()) { $length += $glyphs[[int]$ch].Advance }
+        $longest = [Math]::Max($longest, $length)
+    }
+    $size--
+} while ($longest -gt 222 -and $size -gt 18)
+if ($longest -gt 222) { throw 'Face exceeds display width' }
+
+$bits = [Text.StringBuilder]::new()
+$rows = [Text.StringBuilder]::new()
+$offset = $top = $bottom = 0
+foreach ($code in $codes) {
+    $g = $glyphs[$code]
+    $w = $g.Width
+    $h = $g.Height
+    $top = [Math]::Max($top, $g.Y + $h)
+    $bottom = [Math]::Max($bottom, -$g.Y)
+    [void]$rows.AppendLine(('    {{{0}, {1}, {2}, {3}, {4}, {5}}}, // U+{6:X4}' -f $offset,($g.Advance*16),$w,$h,$g.X,$g.Y,$code))
+    if (!$w) { continue }
+    $visual = [Windows.Media.DrawingVisual]::new()
+    $ctx = $visual.RenderOpen()
+    $bounds = $g.Outline.Bounds
+    $ctx.PushTransform([Windows.Media.TranslateTransform]::new(($w-$bounds.Width)/2-$bounds.X, -$bounds.Y))
+    $ctx.DrawGeometry([Windows.Media.Brushes]::White, $null, $g.Outline)
+    $ctx.Pop()
+    $ctx.Close()
+    $bitmap = [Windows.Media.Imaging.RenderTargetBitmap]::new($w,$h,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($visual)
+    $pixels = [byte[]]::new($w*$h*4)
+    $bitmap.CopyPixels($pixels, $w*4, 0)
+    [void]$bits.AppendLine(('    // U+{0:X4}' -f $code))
+    for ($i=3; $i -lt $pixels.Length; $i+=8) {
+        $pair = ($pixels[$i] -band 240) -bor ($pixels[$i+4] -shr 4)
+        if (($i-3)%128 -eq 0) { [void]$bits.Append('    ') }
+        [void]$bits.Append(('0x{0:x2},' -f $pair))
+        if (($i-3)%128 -eq 120 -or $i+8 -ge $pixels.Length) { [void]$bits.AppendLine() }
+        $offset++
+    }
+}
+$unicode = ($codes | ForEach-Object { $_ - $codes[0] }) -join ', '
+$data = @"
+// Generated by scripts/generate_prechin_kaomoji.ps1. Do not edit by hand.
+// DejaVu Sans and Source Han Sans SC, licenses in LVGL scripts/built_in_font/font_license.
+#pragma once
+
+#include <cstdint>
+
+namespace prechin::face_font {
+inline constexpr uint8_t kBitmap[] = {
+$bits};
+inline constexpr lv_font_fmt_txt_glyph_dsc_t kGlyphs[] = {
+    {},
+$rows};
+inline constexpr uint16_t kOffsets[] = { $unicode };
+inline constexpr int kStart = $($codes[0]);
+inline constexpr int kRange = $($codes[-1] - $codes[0] + 1);
+inline constexpr int kHeight = $($top + $bottom + 4);
+inline constexpr int kBaseline = $($bottom + 2);
+}  // namespace prechin::face_font
+"@
+[IO.File]::WriteAllText((Join-Path $board 'kaomoji_glyphs.h'), $data.Replace([string][char]13, ''), [Text.UTF8Encoding]::new($false))

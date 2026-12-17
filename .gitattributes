@@ -1,0 +1,8 @@
+* text=auto
+*.pcm binary
+*.ogg binary
+*.wav binary
+*.eaf binary
+*.ttf binary
+*.cmd text eol=crlf
+*.sh text eol=lf
