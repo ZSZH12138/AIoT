@@ -5,7 +5,6 @@
 #include "config.h"
 #include "conversation_light.h"
 #include "mcp_server.h"
-#include "motor_service.h"
 #include "music_stream.h"
 #include "prechin_display.h"
 #include "quiet_audio.h"
@@ -182,7 +181,6 @@ public:
         : boot_button_(BOOT_BUTTON_GPIO), volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
         conversation_light::Initialize();
         ESP_LOGI("PrechinBoot", "reset_reason=%d", int(esp_reset_reason()));
-        InitializeMotorService();
         InitializeDisplay();
         ESP_LOGI("PrechinBoot", "Display initialized");
         (void)ScreenAudioQuiet();  // Load before audio workers start.
@@ -196,29 +194,6 @@ public:
             static_cast<PrechinAudioCodec*>(GetAudioCodec())->OutputMusic(pcm);
         });
         InitializeVibrationReaction(display_);
-        auto& mcp = McpServer::GetInstance();
-        mcp.AddTool("self.motor.run",
-                    "以低速PWM软启动驱动已接好的小电机，指定毫秒后自动停止。用户要求电机转动、启动"
-                    "风扇时调用。"
-                    "默认1000毫秒，允许100到5000毫秒；1秒=1000毫秒。"
-                    "运行中不能续时，停止后需等2秒再启动；不要循环调用来延长运行。"
-                    "时长包含软启动过程，不提供全速模式。ok=false表示请求未成功执行。"
-                    "返回的是控制输出状态，没有转速反馈，不能保证或确认实际转动。",
-                    PropertyList({Property("duration_ms", kPropertyTypeInteger, 1000, 100, 5000)}),
-                    [](const PropertyList& properties) -> ReturnValue {
-                        return RunMotor(properties["duration_ms"].value<int>());
-                    });
-        mcp.AddTool("self.motor.stop", "立即关闭电机控制输出，不必等待定时结束。", PropertyList(),
-                    [](const PropertyList&) -> ReturnValue { return StopMotor(); });
-        mcp.AddTool(
-            "self.motor.get_state",
-            "查询电机控制输出、自动停止剩余毫秒和冷却时间；无转速传感器，不能据此声称轴确实在转。",
-            PropertyList(), [](const PropertyList&) -> ReturnValue { return GetMotorStateJson(); });
-        Application::GetInstance().AddStateChangeListener([](DeviceState, DeviceState next) {
-            if (next == kDeviceStateUpgrading || next == kDeviceStateWifiConfiguring ||
-                next == kDeviceStateFatalError)
-                StopMotor();
-        });
         McpServer::GetInstance().AddTool(
             "self.environment.get_current",
             "读取设备附近 DHT11 实时温度（摄氏度）和相对湿度（%RH）。用户询问现在的室温、"

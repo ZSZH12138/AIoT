@@ -43,13 +43,10 @@ $fixture = $fixture.Replace('@@LIGHT@@', ($light -join [Environment]::NewLine))
 
 function Invoke-BoardTest([string]$Name, [string[]]$Sources, [string]$Cases = '') {
     $options = @('/nologo', '/std:c++latest', '/utf-8', '/EHsc', '/W4', '/WX', '/UNDEBUG')
-    if ($Name -eq 'motor_pwm_test') {
-        $options += @("/I$PSScriptRoot/stubs", "/I$main/boards/common", "/I$main")
-    }
     $exe = Join-Path $build "$Name.exe"
     & cl.exe @options "/I$board" @Sources "/Fe:$exe"
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $Name" }
-    # The motor and breath suites require a fresh process for each scenario.
+    # The breath suite requires a fresh process for each scenario.
     foreach ($case in ($Cases.Trim() -split '\s+')) {
         if ($case) { & $exe $case } else { & $exe }
         if ($LASTEXITCODE -ne 0) { throw "$Name $case failed with exit code $LASTEXITCODE" }
@@ -70,18 +67,6 @@ constant_high_start high_humidity_recovery slow_rise single_spike invalid_breaks
 stale_breaks_candidate duplicate_and_dense_samples maximum_interval_boundary ten_second_onset_confirmation
 late_onset_rejected busy_discards_candidate_and_tail busy_between_samples cooldown_requires_recovery
 cooldown_minimum_30s recovery_streak_invalid clock_rollback reset_preparation calibration_replay
-'@
-    Invoke-BoardTest motor_pwm_test @(
-        "$PSScriptRoot/motor_pwm_test.cc", "$board/motor_service.cc", "$PSScriptRoot/actual_backlight.cc"
-    ) @'
-before_init init_gpio_fail init_low_fail init_ledc_timer_fail init_ledc_channel_fail init_worker_fail
-init_register_fail init_stop_fail initial_zero_and_idempotent blocked_states state_change_during_run
-readonly_queries blocked_during_start expired_during_ramp_write idle_worker startup_stop_retry
-monotonic_ramp_hold_auto_stop short_100ms late_timer_deadline late_timer_during_hold stop_ramp stop_hold
-restart repeat_run bounds_cooldown_vibration shutdown_ramp shutdown_hold shutdown_restart shutdown_before_set
-shutdown_before_update shutdown_after_update run_set_fail run_update_fail ramp_set_fail ramp_update_fail
-ramp_update_side_effect stop_transient_fail stop_persistent_fail failure_stop_retry metadata
-legacy_xtal_conflict_control motor_first_coexist backlight_first_coexist motor_shutdown_preserves_backlight
 '@
     Write-Output 'All board policy checks passed.'
 } finally {

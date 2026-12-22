@@ -9,7 +9,6 @@
 #include <mutex>
 #include "application.h"
 #include "conversation_light.h"
-#include "motor_service.h"
 #include "music_stream.h"
 #include "prechin_display.h"
 
@@ -86,7 +85,7 @@ bool CanWake(bool card) {
         }
         return card;
     }
-    return card || !MotorSuppressesVibration();
+    return true;
 }
 
 bool BlockPreviousReply() {

@@ -40,13 +40,12 @@ inline constexpr bool IsScreenTool(std::string_view name) {
            name == "self.screen.get_state";
 }
 
-// USB can adjust the owner's speaker and read back its volume. The remote
-// endpoint continues to expose only the three screen operations.
+// USB also supports volume, device status and environment queries.
+// The remote endpoint exposes only the three screen operations.
 inline constexpr bool IsAllowedTool(std::string_view name, bool local) {
     return IsScreenTool(name) ||
            (local && (name == "self.audio_speaker.set_volume" || name == "self.get_device_status" ||
-                      name == "self.environment.get_current" || name == "self.motor.run" ||
-                      name == "self.motor.stop" || name == "self.motor.get_state"));
+                      name == "self.environment.get_current"));
 }
 
 // A response belongs to one connection, never to a replacement after reconnect.

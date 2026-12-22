@@ -50,11 +50,8 @@ int main() {
     assert(IsAllowedTool("self.get_device_status", true));
     assert(!IsAllowedTool("self.audio_speaker.set_volume", false));
     assert(!IsAllowedTool("self.get_device_status", false));
-    for (auto name : {"self.environment.get_current", "self.motor.run",
-                      "self.motor.stop", "self.motor.get_state"}) {
-        assert(IsAllowedTool(name, true));
-        assert(!IsAllowedTool(name, false));
-    }
+    assert(IsAllowedTool("self.environment.get_current", true));
+    assert(!IsAllowedTool("self.environment.get_current", false));
     assert(!IsAllowedTool("self.reboot", true));
     assert(RouteIsCurrent(false, 7, 7, true));
     assert(!RouteIsCurrent(false, 6, 7, true));

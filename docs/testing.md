@@ -9,7 +9,7 @@ pwsh -File tests/Test-Board.ps1
 pwsh -File bridge/Build.ps1
 ```
 
-首条命令编译传感器、音量、RFID、音乐、屏幕、唤醒、哈气与电机测试，产物写入 `tests/build/`。第二条命令检查音频采集的帧边界、桥协议与歌词时钟。上游构建脚本另有测试，在已激活的 ESP-IDF Python 环境中执行。
+首条命令编译传感器、音量、RFID、音乐、屏幕、唤醒与哈气测试，产物写入 `tests/build/`。第二条命令检查音频采集的帧边界、桥协议与歌词时钟。上游构建脚本另有测试，在已激活的 ESP-IDF Python 环境中执行。
 
 ```powershell
 cd firmware
@@ -24,6 +24,8 @@ python -m unittest discover -s scripts/tests -v
 | 刷卡后移开 | 亮绿灯并欢迎主人，待机后熄灯 |
 | 绿灯下请求续播，等小智说完 | 桥先排队，语音结束后板端音频帧持续增加 |
 | 听歌时刷卡并移开 | 音乐暂停，亮蓝灯并告别，随后普通唤醒不能续播 |
+| 待机且湿度稳定时，对 DHT11 轻缓哈气约 3 秒，等 15 秒 | 连续两次采样达到自适应增量时亮红灯，小智回应哈气场景 |
+| 待机时轻敲震动模块 | 达到震动触发条件后亮红灯，小智回应，原有权限保持不变 |
 | 震动或哈气唤醒时刷卡 | RFID 抢占临时红灯，按新模式欢迎或告别 |
 
 **只有耳机有声。** 运行 `./bridge/Command.ps1 -Method status`。先检查 `boardConnected`、`captureReady` 和 `board.playback_allowed`。如果 `board.active` 为真且 `board.frames` 持续增长，再退出桥，使用 `./bridge/Board-Audio.ps1 -Port COM7 -Action Status` 检查静音开关。板载音量与静音开关彼此独立。

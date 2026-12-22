@@ -58,8 +58,7 @@ int nvs_set_u8(int,const char*,uint8_t value){saved_color=value;return ESP_OK;}
 int nvs_commit(int){++commits;return ESP_OK;}
 void nvs_close(int){}
 @@LIGHT@@
-bool motor, music;
-bool MotorSuppressesVibration() { return motor; }
+bool music;
 void StopMusicStream(const char*) { music=false; }
 struct Board {
     static Board& GetInstance() { static Board board; return board; }
@@ -153,9 +152,6 @@ int main(){
     RequestRfidReaction();
     assert(!pending && !RfidGreetingPending());
     app.protocol_=&channel;
-    motor=true;
-    assert(!VibrationWakeEligible() && RfidWakeEligible());
-    motor=false;
     music=true;
     assert(VibrationWakeEligible() && RfidWakeEligible());
     music=false;

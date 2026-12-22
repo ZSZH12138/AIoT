@@ -22,7 +22,6 @@
 #include "cjson_utils.h"
 #include "conversation_light.h"
 #include "mcp_server.h"
-#include "motor_service.h"
 #include "music_stream.h"
 #include "prechin_display.h"
 #include "quiet_audio.h"
@@ -423,10 +422,6 @@ private:
         if (line == "SENSOR_STATUS") {
             printf("SENSOR_STATUS %s\n", GetSensorStateJson().c_str());
             fflush(stdout);
-            return;
-        }
-        if (line == "MOTOR_STATUS") {
-            printf("MOTOR_STATUS %s\n", GetMotorStateJson().c_str());
             return;
         }
         if (line == "SENSOR_WAKE_TEST") {
