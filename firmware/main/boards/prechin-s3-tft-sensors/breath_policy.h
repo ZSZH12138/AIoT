@@ -10,9 +10,10 @@
 
 namespace sensor_detail {
 
-constexpr size_t kBreathBaselineSamples = 10;
+constexpr size_t kBreathBaselineSamples = 3;
 constexpr int kBreathStableRangeTenths = 30;
-constexpr int kBreathRiseTenths = 120;
+constexpr int kBreathMinRiseTenths = 30;
+constexpr int kBreathMaxRiseTenths = 80;
 constexpr uint64_t kBreathRiseWindowMs = 10000;
 constexpr uint64_t kBreathCooldownMs = 30000;
 constexpr uint64_t kBreathMinGapMs = 2000;
@@ -20,6 +21,17 @@ constexpr uint64_t kBreathMaxGapMs = 4500;
 constexpr unsigned kBreathConfirmSamples = 2;
 constexpr unsigned kBreathRecoverySamples = 3;
 constexpr int kBreathRecoveryMarginTenths = 30;
+
+// Use one third of the remaining valid range, rounded up to 0.1 %RH.
+// Keep a noise floor even when a near-saturated sensor cannot reach it.
+constexpr int BreathRiseTenths(int baseline) {
+    return std::clamp((kDhtMaxHumidityTenths - baseline + 2) / 3, kBreathMinRiseTenths,
+                      kBreathMaxRiseTenths);
+}
+
+constexpr int BreathRecoveryTenths(int baseline) {
+    return std::min(kBreathRecoveryMarginTenths, BreathRiseTenths(baseline) / 2);
+}
 
 struct BreathState {
     bool ready = false;
@@ -69,7 +81,7 @@ public:
         error_ = "";
 
         if (recovering_) {
-            if (humidity_tenths <= trigger_baseline_ + kBreathRecoveryMarginTenths)
+            if (humidity_tenths <= trigger_baseline_ + BreathRecoveryTenths(trigger_baseline_))
                 recovery_samples_ = std::min(recovery_samples_ + 1, kBreathRecoverySamples);
             else
                 recovery_samples_ = 0;
@@ -81,7 +93,9 @@ public:
         }
 
         if (baseline_tenths_ >= 0) {
-            if (humidity_tenths - baseline_tenths_ >= kBreathRiseTenths) {
+            // The first crossing never enters the baseline window. Both samples
+            // must clear the same increment over the same pre-breath humidity.
+            if (humidity_tenths - baseline_tenths_ >= BreathRiseTenths(baseline_tenths_)) {
                 if (confirmation_samples_ == 1) {
                     trigger_baseline_ = baseline_tenths_;
                     cooldown_until_ = sample_ms + kBreathCooldownMs;
@@ -107,7 +121,7 @@ public:
             auto sorted = samples_;
             std::sort(sorted.begin(), sorted.end());
             if (sorted.back() - sorted.front() <= kBreathStableRangeTenths) {
-                baseline_tenths_ = (sorted[4] + sorted[5]) / 2;
+                baseline_tenths_ = sorted[sorted.size() / 2];
                 baseline_ms_ = sample_ms;
             }
         }
@@ -158,7 +172,7 @@ public:
             state.phase = state.cooldown_remaining_ms ? "cooldown" : "waiting_recovery";
         } else if (baseline_tenths_ < 0) {
             state.phase = "preparing";
-        } else if (baseline_tenths_ + kBreathRiseTenths > kDhtMaxHumidityTenths) {
+        } else if (baseline_tenths_ + BreathRiseTenths(baseline_tenths_) > kDhtMaxHumidityTenths) {
             // Continue rolling the baseline so a drier room can arm the gate again.
             state.phase = "high_humidity";
             state.error = "baseline_too_high";

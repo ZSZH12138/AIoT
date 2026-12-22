@@ -21,7 +21,7 @@ struct Stream {
         for (unsigned i = 0; i < count; ++i) Need(!Feed(rh, true, eligible), "stable values triggered");
     }
     void Ready(int rh = 520) {
-        Stable(rh); Need(gate.State(t).ready, "10 stable samples did not arm");
+        Stable(rh, 3); Need(gate.State(t).ready, "3 stable samples did not arm");
     }
     void Breath(int rh = 700) {
         Need(!Feed(rh), "first high sample triggered");
@@ -31,9 +31,10 @@ struct Stream {
 
 void Test(const std::string& name) {
     Stream s;
-    if (name == "ten_sample_baseline") {
-        s.Stable(520, 9); Need(!s.gate.State(s.t).ready, "armed before ten samples");
-        s.Stable(520, 1); Need(s.gate.State(s.t).ready, "did not arm at ten samples");
+    if (name == "rolling_baseline") {
+        s.Stable(520, 2); Need(!s.gate.State(s.t).ready, "armed before three samples");
+        s.Stable(550, 1); Need(s.gate.State(s.t).ready, "did not arm at three samples");
+        Need(s.gate.State(s.t).baseline_tenths == 520, "baseline is not a median");
         s.Stable(520, 30); Need(s.events == 0, "baseline false positive");
     } else if (name == "baseline_range_boundary") {
         for (int i = 0; i < 10; ++i) s.Feed(i % 2 ? 550 : 520);
@@ -43,14 +44,14 @@ void Test(const std::string& name) {
         Need(!s.gate.State(s.t).ready, "4pp oscillation armed");
         s.Stable(); Need(s.gate.State(s.t).ready, "stable recovery failed to arm");
     } else if (name == "threshold_exact") {
-        s.Ready(); s.Breath(640); Need(s.events == 1, "exact 12pp failed");
+        s.Ready(); s.Breath(600); Need(s.events == 1, "exact 8pp failed");
     } else if (name == "below_threshold") {
-        s.Ready(); for (int i = 0; i < 15; ++i) Need(!s.Feed(639), "11.9pp triggered");
+        s.Ready(); for (int i = 0; i < 15; ++i) Need(!s.Feed(599), "7.9pp triggered");
     } else if (name == "constant_high_start") {
         s.Stable(780, 40); Need(s.events == 0 && s.gate.State(s.t).ready, "high startup falsely triggered");
         s.Breath(900);
     } else if (name == "high_humidity_recovery") {
-        s.Stable(781);
+        s.Stable(871);
         const auto state = s.gate.State(s.t);
         Need(!state.ready && std::string(state.phase) == "high_humidity" &&
                  std::string(state.error) == "baseline_too_high",
@@ -59,8 +60,33 @@ void Test(const std::string& name) {
         Need(!s.gate.State(s.t).ready, "saturated sensor armed");
         s.Ready(600);
         s.Breath(720);
+    } else if (name == "adaptive_rise") {
+        for (int baseline = 200; baseline <= 870; ++baseline) {
+            Stream trial;
+            trial.Ready(baseline);
+            const int rise = sensor_detail::BreathRiseTenths(baseline);
+            Need(rise >= 30 && rise <= 80 && baseline + rise <= 900, "invalid delta");
+            Need(!trial.Feed(baseline + rise - 1), "subthreshold fired");
+            Need(!trial.gate.State(trial.t).confirmation_samples, "subthreshold accepted");
+            trial.Breath(baseline + rise);
+        }
+    } else if (name == "humid_room") {
+        s.Ready(780); s.Breath(820);
+        Stream humid;
+        humid.Ready(820); humid.Breath(850);
+        humid.Stable(850, 20);
+        Need(!humid.gate.State(humid.t).ready, "3pp tail rearmed without recovery");
+        humid.Stable(820, 6); humid.Breath(850);
+        Stream edge;
+        edge.Ready(870); edge.Breath(900);
+    } else if (name == "humidity_drift") {
+        s.Ready(840);
+        for (int rh = 830; rh >= 740; rh -= 10) Need(!s.Feed(rh), "falling humidity fired");
+        s.Stable(740, 3);
+        Need(!s.Feed(793) && !s.gate.State(s.t).confirmation_samples, "delta rounded down");
+        s.Breath(794);
     } else if (name == "slow_rise") {
-        s.Ready(); for (int rh = 530; rh <= 830; rh += 10) Need(!s.Feed(rh), "slow 1pp/3s rise triggered");
+        s.Ready(); for (int rh = 530; rh <= 900; rh += 10) Need(!s.Feed(rh), "slow 1pp/3s rise triggered");
         Need(s.events == 0, "slow humidity change false positive");
     } else if (name == "single_spike") {
         s.Ready(); Need(!s.Feed(700), "single high triggered");
@@ -81,12 +107,12 @@ void Test(const std::string& name) {
         s.Ready(); Need(!s.Feed(700, true, true, 4500), "first high fired");
         Need(s.Feed(700, true, true, 4500), "exact 4500ms interval rejected");
     } else if (name == "ten_second_onset_confirmation") {
-        s.Ready(); s.Feed(560); s.Feed(600); Need(!s.Feed(640), "first threshold fired");
-        Need(s.Feed(650), "onset at 9s should permit next-sample confirmation at 12s");
+        s.Ready(); s.Feed(560); s.Feed(580); Need(!s.Feed(600), "first threshold fired");
+        Need(s.Feed(610), "onset at 9s should permit next-sample confirmation at 12s");
     } else if (name == "late_onset_rejected") {
-        s.Ready(); s.Feed(560); s.Feed(600); s.Feed(630);
-        Need(!s.Feed(640), "first threshold after 12s fired");
-        Need(!s.Feed(650), "late gradual onset confirmed");
+        s.Ready(); s.Feed(552); s.Feed(570); s.Feed(590);
+        Need(!s.Feed(600), "first threshold after 12s fired");
+        Need(!s.Feed(610), "late gradual onset confirmed");
     } else if (name == "busy_discards_candidate_and_tail") {
         s.Ready(); s.Feed(700); s.gate.SetEligible(false);
         for (int i = 0; i < 8; ++i) Need(!s.Feed(750, true, false), "busy woke device");

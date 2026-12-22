@@ -121,9 +121,17 @@ public:
             if (vip && state.baseline_tenths >= 0) {
                 cJSON_AddNumberToObject(breath, "baseline_percent", state.baseline_tenths / 10.0);
                 cJSON_AddNumberToObject(breath, "rise_percentage_points", state.rise_tenths / 10.0);
+                cJSON_AddNumberToObject(
+                    breath, "required_rise_percentage_points",
+                    sensor_detail::BreathRiseTenths(state.baseline_tenths) / 10.0);
+                cJSON_AddNumberToObject(
+                    breath, "recovery_margin_percentage_points",
+                    sensor_detail::BreathRecoveryTenths(state.baseline_tenths) / 10.0);
             } else {
                 cJSON_AddNullToObject(breath, "baseline_percent");
                 cJSON_AddNullToObject(breath, "rise_percentage_points");
+                cJSON_AddNullToObject(breath, "required_rise_percentage_points");
+                cJSON_AddNullToObject(breath, "recovery_margin_percentage_points");
             }
             cJSON_AddNumberToObject(breath, "stable_samples", state.stable_samples);
             cJSON_AddNumberToObject(breath, "confirmation_samples", state.confirmation_samples);
@@ -134,14 +142,10 @@ public:
                                     sensor_detail::kBreathBaselineSamples);
             cJSON_AddNumberToObject(breath, "required_confirmation_samples",
                                     sensor_detail::kBreathConfirmSamples);
-            cJSON_AddNumberToObject(breath, "required_rise_percentage_points",
-                                    sensor_detail::kBreathRiseTenths / 10.0);
             cJSON_AddNumberToObject(breath, "rise_window_ms", sensor_detail::kBreathRiseWindowMs);
             cJSON_AddNumberToObject(breath, "max_sample_gap_ms", sensor_detail::kBreathMaxGapMs);
             cJSON_AddNumberToObject(breath, "cooldown_ms", sensor_detail::kBreathCooldownMs);
             cJSON_AddNumberToObject(breath, "cooldown_remaining_ms", state.cooldown_remaining_ms);
-            cJSON_AddNumberToObject(breath, "recovery_margin_percentage_points",
-                                    sensor_detail::kBreathRecoveryMarginTenths / 10.0);
         }
         CJsonStringUniquePtr text(cJSON_PrintUnformatted(root.get()));
         return text ? std::string(text.get()) : R"({"ok":false,"error":"allocation_failed"})";

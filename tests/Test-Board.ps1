@@ -64,7 +64,8 @@ try {
     Invoke-BoardTest screen_check "$build/screen_check.cc"
     Invoke-BoardTest wake_check "$build/wake_check.cc"
     Invoke-BoardTest breath_policy_test "$PSScriptRoot/breath_policy_test.cc" @'
-ten_sample_baseline baseline_range_boundary unstable_baseline threshold_exact below_threshold
+rolling_baseline baseline_range_boundary unstable_baseline threshold_exact below_threshold
+adaptive_rise humid_room humidity_drift
 constant_high_start high_humidity_recovery slow_rise single_spike invalid_breaks_candidate
 stale_breaks_candidate duplicate_and_dense_samples maximum_interval_boundary ten_second_onset_confirmation
 late_onset_rejected busy_discards_candidate_and_tail busy_between_samples cooldown_requires_recovery
